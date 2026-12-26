@@ -31,3 +31,13 @@ uploads/
 # Local databases
 *.sqlite
 *.sqlite3
+
+
+# Database backups (root-level)
+/roomtask-backup.sql
+/roomtask_backup_before_reset.sql
+/roomtask_before_discord_migration.sql
+
+# Local backup and generated files
+*.bak
+*.tsbuildinfo
