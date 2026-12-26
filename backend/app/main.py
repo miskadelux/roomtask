@@ -10,7 +10,8 @@ from sqlalchemy import select, func, inspect, text
 from rapidfuzz import fuzz
 
 from .database import Base, engine, get_db, SessionLocal
-from .models import User, Room, Ticket, Report, TicketHistory, TicketComment, Attachment, DuplicateMatch
+from .models import User, Room, Ticket, Report, TicketHistory, TicketComment, Attachment, DuplicateMatch, RateLimitBucket
+from .rate_limit import consume_rate_limit, get_client_ip, make_bucket_key, is_rate_limited
 from .schemas import (
     LoginIn,
     TokenOut,
@@ -461,10 +462,43 @@ def discord_reopen_ticket(
 
 
 @app.post("/api/auth/login")
-def login(data: LoginIn, db: Session = Depends(get_db)):
+def login(
+    data: LoginIn,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    client_ip = get_client_ip(request)
+    normalized_username = data.username.strip().casefold()
+
+    ip_key = make_bucket_key("login-ip", client_ip)
+    account_key = make_bucket_key(
+        "login-account",
+        f"{client_ip}:{normalized_username}",
+    )
+
+    error_message = (
+        "För många misslyckade inloggningsförsök. Försök igen senare."
+    )
+
+    if is_rate_limited(db, ip_key, limit=20, window_seconds=900):
+        raise HTTPException(
+            429,
+            error_message,
+            headers={"Retry-After": "900"},
+        )
+
+    if is_rate_limited(db, account_key, limit=5, window_seconds=900):
+        raise HTTPException(
+            429,
+            error_message,
+            headers={"Retry-After": "900"},
+        )
+
     user = db.query(User).filter_by(username=data.username).first()
 
     if not user or not verify_password(data.password, user.password_hash):
+        consume_rate_limit(db, ip_key, limit=20, window_seconds=900)
+        consume_rate_limit(db, account_key, limit=5, window_seconds=900)
         raise HTTPException(401, "Fel användarnamn eller lösenord")
 
     if not user.active:
@@ -474,7 +508,6 @@ def login(data: LoginIn, db: Session = Depends(get_db)):
         )
 
     return TokenOut(access_token=create_token(user), role=user.role)
-
 @app.get("/api/auth/me")
 def me(user: User = Depends(worker_or_admin)):
     return {"id": user.id, "username": user.username, "role": user.role}
@@ -505,7 +538,20 @@ async def public_report(
         raise HTTPException(400, "Ogiltig ärendetyp")
     if len(title.strip()) < 3 or len(description.strip()) < 5:
         raise HTTPException(400, "Rubrik eller beskrivning är för kort")
-    # Simple per-IP throttle; use a proper reverse-proxy/API rate limiter in production.
+    client_ip = get_client_ip(request)
+    rate_limit_key = make_bucket_key("public-report", client_ip)
+
+    if not consume_rate_limit(
+        db,
+        rate_limit_key,
+        limit=10,
+        window_seconds=600,
+    ):
+        raise HTTPException(
+            429,
+            "För många inskickade ärenden. Försök igen senare.",
+            headers={"Retry-After": "600"},
+        )
     ticket, report, matches = create_report(db, kind, room_id, description.strip(), title.strip())
     for upload in files[:4]:
         if upload.content_type not in ALLOWED_TYPES:

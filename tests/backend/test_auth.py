@@ -23,3 +23,27 @@ def test_admin_login_wrong_password(client):
         }
     )
     assert response.status_code == 401
+
+def test_login_rate_limit_after_five_failed_attempts(client):
+    headers = {"X-Real-IP": "198.51.100.77"}
+    payload = {
+        "username": "testadmin",
+        "password": "WrongPassword123!",
+    }
+
+    for _ in range(5):
+        response = client.post(
+            "/api/auth/login",
+            json=payload,
+            headers=headers,
+        )
+        assert response.status_code == 401
+
+    response = client.post(
+        "/api/auth/login",
+        json=payload,
+        headers=headers,
+    )
+
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "900"
