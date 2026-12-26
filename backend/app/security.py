@@ -9,7 +9,12 @@ from .database import get_db
 from .models import User
 
 pwd_context = CryptContext(schemes=["argon2"], deprecated="auto")
-JWT_SECRET = os.getenv("JWT_SECRET", "development-only-change-this-secret")
+JWT_SECRET = os.getenv("JWT_SECRET")
+
+if not JWT_SECRET or len(JWT_SECRET) < 43:
+    raise RuntimeError(
+        "JWT_SECRET must be configured and contain at least 43 characters."
+    )
 ALGORITHM = "HS256"
 bearer = HTTPBearer(auto_error=False)
 
